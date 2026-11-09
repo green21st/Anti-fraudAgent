@@ -21,6 +21,7 @@ if (-not (Test-Path $nm)) {
 $dist = Join-Path $root "dist"
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 
+$env:HX_APP_ROOT = $HBuilderX
 $env:UNI_PLATFORM = "h5"
 $env:UNI_INPUT_DIR = $root
 $env:UNI_CLI_CONTEXT = $root
