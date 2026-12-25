@@ -43,6 +43,12 @@ if (-not (Test-Path (Join-Path $dist "index.html"))) {
     throw "构建产物缺失：$dist\index.html"
 }
 
+# 校验子路径部署前缀，避免 manifest.json 的 h5.router.base 被覆盖后发布出白屏版本
+$html = Get-Content (Join-Path $dist "index.html") -Raw
+if ($html -notmatch '/Anti-fraudAgent/') {
+    throw "构建产物资源路径缺少 /Anti-fraudAgent/ 前缀，请检查 manifest.json 中 h5.router.base 配置"
+}
+
 # 准备 gh-pages 发布目录（.nojekyll 防止 Jekyll 忽略下划线开头的资源文件）
 $tmp = Join-Path $env:TEMP "anti-fraud-pages"
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
