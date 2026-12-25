@@ -31,7 +31,8 @@
 				<view class="sc-info">
 					<view class="sc-name-row">
 						<text class="sc-name">{{ s.name }}</text>
-						<text v-if="s.hot" class="tag tag--orange">高发</text>
+						<text v-if="s.recent" class="tag tag--blue">案例更新</text>
+						<text v-else-if="s.hot" class="tag tag--orange">高发</text>
 					</view>
 					<text class="muted sc-desc">{{ s.desc }}</text>
 					<view class="sc-meta">
@@ -57,6 +58,7 @@
 				filter: 'all',
 				filters: [
 					{ key: 'all', label: '全部' },
+					{ key: 'recent', label: '近期案例' },
 					{ key: 'hot', label: '高发电诈' },
 					{ key: '1v1', label: '一对一训练' },
 					{ key: 'multi', label: '多人找骗子' },
@@ -69,6 +71,7 @@
 			filteredScenarios() {
 				const f = this.filter
 				if (f === 'all') return this.scenarios
+				if (f === 'recent') return this.scenarios.filter(s => s.recent)
 				if (f === 'hot') return this.scenarios.filter(s => s.hot)
 				if (f === 'hard') return this.scenarios.filter(s => s.level === '困难')
 				return this.scenarios.filter(s => s.type === f)
@@ -84,7 +87,7 @@
 				if (s.type === 'multi') {
 					uni.navigateTo({ url: '/pages/multi-chat/multi-chat?scene=' + encodeURIComponent(s.name) })
 				} else {
-					uni.navigateTo({ url: '/pages/chat-1v1/chat-1v1?name=' + s.name })
+					uni.navigateTo({ url: '/pages/chat-1v1/chat-1v1?name=' + encodeURIComponent(s.name) })
 				}
 			}
 		}
@@ -92,6 +95,7 @@
 </script>
 
 <style scoped>
+	.chip-row .chip { flex: 0 0 auto; white-space: nowrap; }
 	.sc-body {
 		padding: 8rpx 32rpx 40rpx;
 	}

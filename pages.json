@@ -63,6 +63,7 @@
 	],
 	"globalStyle": {
 		"navigationStyle": "custom",
+		"pageOrientation": "portrait",
 		"navigationBarTextStyle": "black",
 		"navigationBarTitleText": "智盾反诈",
 		"navigationBarBackgroundColor": "#F4F4FB",

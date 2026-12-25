@@ -7,7 +7,7 @@
 			<view v-if="editMode" class="edit-wrap">
 				<view class="card">
 					<text class="sec">完善个人画像</text>
-					<text class="muted edit-tip">画像仅用于个性化训练剧本，数据保存在本地，不会上传。可跳过。</text>
+					<text class="muted edit-tip">画像可跳过，也可填写虚构背景。默认保存在本机；接入大模型后，相关画像与对话会发送到模型服务用于生成回复。</text>
 					<view class="form-list">
 						<view v-for="k in PROFILE_KEYS" :key="k.key" class="form-row">
 							<text class="form-icon">{{ k.icon }}</text>
@@ -48,7 +48,7 @@
 				<!-- 游客模式：登录引导 -->
 				<view v-if="userGuest" class="card login-card">
 					<text class="login-title">👤 当前为游客模式</text>
-					<text class="muted login-tip">登录后可保存训练记录与个人画像，换设备也能找回训练进度。</text>
+					<text class="muted login-tip">注册后可在本机区分和保存训练记录与个人画像，目前不支持跨设备同步。</text>
 					<button class="btn btn-primary login-btn" hover-class="press" @tap="goLogin">立即登录 / 注册</button>
 				</view>
 
@@ -130,19 +130,19 @@
 							<text class="engine-btn-text engine-btn-text--ghost">清除配置</text>
 						</view>
 					</view>
-					<text class="muted engine-note">API Key 仅保存在本机，不会上传；未配置时不影响正常训练。</text>
+					<text class="muted engine-note">API Key 保存在本机，仅用于向配置的模型服务发送请求；未配置时可离线训练。请勿分享带有密钥的浏览器数据。</text>
 				</view>
 
 				<!-- 合规提示 -->
 				<view class="card compliance-card">
 					<text class="compliance-title">⚖️ 合规提示</text>
-					<text class="muted compliance-text">本应用所有"骗子"均为 AI 模拟角色，训练内容仅用于反诈教育，不收集任何真实个人信息；请勿将演练话术用于任何违法用途。如遇真实诈骗请立即拨打 96110。</text>
+					<text class="muted compliance-text">本应用所有“骗子”均为模拟角色，仅用于反诈教育。请勿提供密码、验证码、完整证件号等敏感信息。如遇真实损失请及时拨打110报警；96110可用于反诈咨询。</text>
 				</view>
 
 				<!-- 其他 -->
 				<view class="card link-card" hover-class="press" @tap="showAbout">
 					<text class="link-text">关于智盾反诈</text>
-					<text class="muted">v1.0.0 ›</text>
+					<text class="muted">v1.2.0 ›</text>
 				</view>
 				<view v-if="!userGuest" class="card link-card" hover-class="press" @tap="logout">
 					<text class="link-text link-text--danger">退出登录</text>
@@ -304,7 +304,7 @@
 			},
 			showAbout() {
 				uni.showModal({
-					title: '智盾反诈 v1.0.0',
+					title: '智盾反诈 v1.2.0',
 					content: '基于四大 Agent（欺诈训练 / 回答 / 评估 / 救助）的互动式反诈教育应用，uni-app + Vue3 构建。',
 					showCancel: false
 				})

@@ -7,12 +7,17 @@
 			<view class="card rule-card">
 				<view class="rule-top">
 					<text class="sec">🔍 玩法说明</text>
-					<text class="tag tag--orange">训练中</text>
+					<text class="tag tag--orange">{{ completed ? '已结束' : '训练中' }}</text>
 				</view>
 				<text class="muted rule-text">{{ ruleText }}</text>
 			</view>
 
-			<!-- 联系人列表 -->
+			<view class="session-actions">
+                <text class="muted">{{ progress }}</text>
+                <text class="session-link" @tap="restart">新一轮</text>
+                <text v-if="completed" class="session-link" @tap="viewReport">本轮报告</text>
+            </view>
+            <!-- 联系人列表 -->
 			<text class="sec list-title">聊天列表</text>
 			<view
 				v-for="c in contacts"
@@ -21,7 +26,7 @@
 				hover-class="press"
 				@tap="enter(c)"
 			>
-				<view class="avatar-circle" :class="{ 'avatar--sus': c.isScammer }">
+				<view class="avatar-circle" >
 					<text>{{ c.avatar }}</text>
 				</view>
 				<view class="contact-info">
@@ -42,24 +47,54 @@
 
 <script>
 	import { multiScenarios } from '@/utils/data.js'
+	import { currentUser } from '@/utils/user.js'
+	import { beginMultiSession, getMultiSession, formatChatTime } from '@/utils/multi-session.js'
 
 	export default {
 		data() {
 			return {
 				sceneName: '求职诈骗',
 				ruleText: '',
-				contacts: []
+				contacts: [],
+                completed: false,
+                progress: '',
+                reportId: ''
 			}
 		},
 		onLoad(opt) {
-			const scene = (opt && opt.scene) ? decodeURIComponent(opt.scene) : '求职诈骗'
+			let scene = '求职诈骗'
+			try { if (opt && opt.scene) scene = decodeURIComponent(opt.scene) } catch {}
+			if (!multiScenarios[scene]) scene = '求职诈骗'
 			const cfg = multiScenarios[scene] || multiScenarios['求职诈骗']
 			this.sceneName = scene
 			this.ruleText = cfg.ruleText
 			this.contacts = cfg.contacts
 			this._scene = scene
+			if (opt && opt.fresh === '1') beginMultiSession(scene, currentUser()?.name || '')
+            this.refreshContacts()
 		},
-		methods: {
+        onShow() { if (this._scene) this.refreshContacts() },
+        methods: {
+            refreshContacts() {
+                const cfg = multiScenarios[this._scene]
+                const state = getMultiSession(this._scene, currentUser()?.name || '')
+                this.completed = state.completed
+                this.reportId = state.id
+                this.contacts = cfg.contacts.map(c => {
+                    const contact = state.contacts[c.id]
+                    const last = contact?.messages?.[contact.messages.length - 1]
+                    const at = last?.at || (last ? state.createdAt : 0)
+                    return { ...c, last: last ? (last.sender === 'me' ? '我：' : '') + last.text.slice(0, 48) : c.last, time: at ? formatChatTime(at) : c.time, unread: contact?.visited ? 0 : c.unread }
+                })
+                const visited = Object.values(state.contacts).filter(c => c.visited).length
+                this.progress = `已查看 ${visited}/${cfg.contacts.length} 位联系人 · 聊天自动保存`
+            },
+            restart() {
+                uni.showModal({ title: '开始新一轮训练', content: '新一轮会清空当前未结束的聊天；已生成的评估报告会保留。', success: res => {
+                    if (res.confirm) { beginMultiSession(this._scene, currentUser()?.name || ''); this.refreshContacts() }
+                } })
+            },
+            viewReport() { uni.navigateTo({ url: '/pages/report/report?id=' + encodeURIComponent(this.reportId) }) },
 			enter(c) {
 				uni.navigateTo({
 					url: '/pages/multi-detail/multi-detail?scene=' + encodeURIComponent(this._scene) + '&focus=' + c.id
@@ -70,6 +105,8 @@
 </script>
 
 <style scoped>
+.session-actions { display: flex; align-items: center; gap: 16rpx; padding: 8rpx 4rpx 24rpx; font-size: 22rpx; }
+.session-link { flex-shrink: 0; color: var(--accent); }
 	.mc-body {
 		padding: 8rpx 32rpx 40rpx;
 	}

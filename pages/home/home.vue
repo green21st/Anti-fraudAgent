@@ -70,11 +70,11 @@
 			</view>
 
 			<!-- 今日推荐 -->
-			<view class="card today-card" hover-class="press" @tap="go('/pages/chat-1v1/chat-1v1')">
+			<view class="card today-card" hover-class="press" @tap="practiceRecommendation">
 				<view class="today-left">
-					<view class="tag tag--orange">今日推荐</view>
-					<text class="today-title">冒充公检法</text>
-					<text class="muted today-desc">高发电诈场景 · 难度困难</text>
+					<view class="tag tag--orange">{{ recommendation.scene && recommendation.reason.includes('错题') ? '薄弱项加练' : '今日推荐' }}</view>
+					<text class="today-title">{{ recommendation.scene.name }}</text>
+					<text class="muted today-desc">{{ recommendation.reason }}</text>
 				</view>
 				<text class="today-arrow">›</text>
 			</view>
@@ -86,12 +86,14 @@
 </template>
 
 <script>
-	import { currentUser, getStats } from '@/utils/user.js'
+	import { currentUser, getStats, getRecommendation } from '@/utils/user.js'
+	import { scenarios } from '@/utils/data.js'
 
 	export default {
 		data() {
 			return {
 				userName: '游客',
+				recommendation: getRecommendation(scenarios),
 				stats: { total: 0, avg: 0, cracked: 0 }
 			}
 		},
@@ -99,8 +101,13 @@
 			const u = currentUser()
 			this.userName = (u && u.name) ? u.name : '游客'
 			this.stats = getStats()
+			this.recommendation = getRecommendation(scenarios)
 		},
 		methods: {
+            practiceRecommendation() {
+                const scene = this.recommendation.scene
+                this.go(scene.type === 'multi' ? '/pages/multi-chat/multi-chat?scene=' + encodeURIComponent(scene.name) : '/pages/chat-1v1/chat-1v1?name=' + encodeURIComponent(scene.name))
+            },
 			go(url) {
 				uni.navigateTo({ url })
 			}

@@ -1,0 +1,38 @@
+{
+  "version": "1.2.0",
+  "date": "2026-12-23",
+  "unitTestsPassed": 93,
+  "syntaxAndTemplateCheckFiles": 37,
+  "h5Build": true,
+  "weixinBuild": true,
+  "browserFlows": [
+    "游客模式进入新版",
+    "近期案例筛选包含三个独立专项",
+    "虚假投资连环套全流程：抉择、评分、来源与报告",
+    "网约车异常代送全流程：抉择、评分、来源与报告",
+    "iPhone虚假车辆召回全流程：抉择、评分、来源与报告",
+    "聊A、聊B、返回A保留原话与上下文，不重复开场",
+    "浏览器刷新后恢复本轮与聊天",
+    "重新进入列表不清空；错误反馈不公开身份且允许继续聊",
+    "本轮多人报告合并所有联系人的原话与误选事件",
+    "明确再练一次才开启新轮，保留历史报告",
+    "开场播放中离开再回，续播且不重复",
+    "游客登录与首页",
+    "高危抉择、提前结束与本场失误报告",
+    "错题收录、掌握状态持久化与推荐加练",
+    "自由输入否定句、未覆盖维度与历史报告同步切换",
+    "无关联会话不套用其他报告",
+    "多人训练跨联系人保留标记事件与同场复盘",
+    "真实案情不预填、已知信息提取与明确打卡",
+    "非法场景回落与播放中退出",
+    "主题切换与个人页"
+  ],
+  "browserErrors": [],
+  "realModelApiTested": false,
+  "weixinDeviceTested": false,
+  "onlineSiteUpdated": false,
+  "caseSources": {
+    "wechatOriginalReadDirectly": false,
+    "checkedAgainstMatchingPublicReports": true
+  }
+}

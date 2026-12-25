@@ -58,17 +58,18 @@
 						hover-class="press"
 						@tap="tapStep(s)"
 					>
-						<view class="step-num" :class="{ 'step-num--done': s.step <= currentStep }">
-							<text class="step-num-text">{{ s.step <= currentStep ? '✓' : s.step }}</text>
+						<view class="step-num" :class="{ 'step-num--done': completedSteps.includes(s.step) }">
+							<text class="step-num-text">{{ completedSteps.includes(s.step) ? '✓' : s.step }}</text>
 						</view>
 						<view class="step-body">
 							<text class="step-title">{{ s.title }}</text>
 							<text class="muted step-desc">{{ s.desc }}</text>
 						</view>
-					</view>
-				</view>
+                    </view>
+                    <view v-if="currentStep" class="complete-step" @tap="completeCurrentStep">确认第 {{ currentStep }} 步已完成（已完成 {{ completedSteps.length }}/6）</view>
+                </view>
 
-				<!-- 案件档案（方案生成后显示） -->
+                <!-- 案件档案（方案生成后显示） -->
 			<view v-if="planned" class="card dossier-card">
 				<text class="sec">📁 案件档案</text>
 				<view class="dossier-row">
@@ -85,7 +86,7 @@
 				</view>
 				<view class="dossier-row">
 					<text class="dossier-label">报警状态</text>
-					<text class="dossier-val">{{ session.info.reported ? '✅ 已报警' : '⏳ 尚未报警' }}</text>
+					<text class="dossier-val">{{ session.info.reported === null ? '待说明' : session.info.reported ? '✅ 已报警' : '⏳ 尚未报警' }}</text>
 				</view>
 				<view class="risk-judge" :class="riskLevel">
 					<text class="risk-text">🔎 风险研判：{{ riskText }}</text>
@@ -101,11 +102,11 @@
 				</view>
 				<view class="security-item">
 					<text class="security-icon">🗑️</text>
-					<text class="security-text">卸载对方让你安装的涉诈APP（非应用商店来源软件）</text>
+					<text class="security-text">停止可疑软件的共享和远程权限；保留必要证据后，在可信环境下处理可疑软件</text>
 				</view>
 				<view class="security-item">
 					<text class="security-icon">🚫</text>
-					<text class="security-text">检查是否被设置<strong>呼叫转移</strong>，如有立即取消（拨号 ##002#）</text>
+					<text class="security-text">检查是否被设置<strong>呼叫转移</strong>，如有异常，通过运营商官方客服核查并取消</text>
 				</view>
 				<view class="security-item">
 					<text class="security-icon">🔒</text>
@@ -116,11 +117,17 @@
 			<!-- 二次诈骗预警 -->
 			<view v-if="planned" class="card scam-card">
 				<text class="sec">⚠️ 二次诈骗预警</text>
-				<text class="scam-text">网上自称"黑客追款""维权律师先收费""内部关系解冻"的，<strong>100% 是二次诈骗！</strong></text>
-				<text class="scam-text">追损唯一正规途径：<strong>报警 → 立案 → 警方冻结资金后依法返还</strong>。</text>
+				<text class="scam-text">警惕陌生人声称“内部追款”“付费解冻”或“保证追回”，请通过正规渠道独立核实。</text>
+				<text class="scam-text">案件调查和资金返还以办案机关等正规机构的处理结果为准；不向陌生人继续交费。</text>
 			</view>
 
-			<!-- 免责声明 -->
+			<view v-if="sources.length" class="card">
+                    <text class="sec">参考依据</text>
+                    <view v-for="source in sources" :key="source.id" class="source-row" @tap="copySource(source)">
+                        <text>{{ source.title }} · {{ source.publisher }}（点击复制来源）</text>
+                    </view>
+                </view>
+                <!-- 免责声明 -->
 				<view class="disclaimer">
 					<text class="disclaimer-text">⚠️ 免责声明：本内容仅为一般性法律自救指引，不构成正式法律意见。具体案件请以公安机关、司法机关及执业律师意见为准。</text>
 				</view>
@@ -146,26 +153,16 @@
 
 <script>
 	import { rescueSteps, hotlines } from '@/utils/data.js'
-	import { RescueAgent } from '@/utils/agents.js'
+	import { RescueAgent, updateCaseInfo } from '@/utils/rescue.js'
+	import { lifecycleMixin } from '@/utils/lifecycle.js'
+	import { matchesScript } from '@/utils/script-match.js'
+	import { retrieveKnowledge } from '@/utils/knowledge.js'
 	import { RESCUE_SCRIPT } from '@/utils/scripts.js'
 	import { hasLLM, chatLLM } from '@/utils/llm.js'
 	import { getProfile } from '@/utils/user.js'
 
-	// 判断用户输入与剧本台词是否基本一致（去标点后按包含关系/字符重合度判定）
-	function similar(a, b) {
-		const norm = s => (s || '').replace(/[\s，。！？、,.!?~～…“”‘’（）()【】\[\]:：;；]/g, '')
-		const A = norm(a)
-		const B = norm(b)
-		if (!A || !B) return false
-		if (B.indexOf(A.slice(0, 8)) >= 0 || A.indexOf(B.slice(0, 8)) >= 0) return true
-		const set = {}
-		for (let i = 0; i < B.length; i++) set[B[i]] = true
-		let hit = 0
-		for (let i = 0; i < A.length; i++) if (set[A[i]]) hit++
-		return hit / A.length >= 0.6
-	}
-
 	export default {
+		mixins: [lifecycleMixin],
 		data() {
 			return {
 				steps: rescueSteps,
@@ -180,40 +177,32 @@
 				expect: '',
 				scriptDone: false,
 				scriptAbort: false,
-				thinking: false
+				thinking: false,
+				playing: false,
+				completedSteps: [],
+				sources: []
 			}
 		},
 		onLoad() {
 			this.session = RescueAgent.createSession()
-			// 演示用：预设剧本中的案情信息，让案件档案与剧本一致
-			this.session.info = {
-				type: '虚假投资理财（冒充投资导师＋虚假投资平台）',
-				time: '约30分钟前（提现失败，尚未缴纳保证金）',
-				amount: '约 20,000 元（另被索要 8,000 元保证金）',
-				reported: false
-			}
-			this.session.stage = 4
 			this.startScript()
 		},
-		computed: {
-			riskLevel() {
-				const info = (this.session && this.session.info) || {}
-				const urgent = /(分钟|刚|不久|一会|半小时)/.test(info.time || '')
-				if (urgent && !info.reported) return 'risk--high'
-				if (info.reported) return 'risk--mid'
-				return 'risk--low'
-			},
-			riskText() {
-				const info = (this.session && this.session.info) || {}
-				const urgent = /(分钟|刚|不久|一会|半小时)/.test(info.time || '')
-				if (urgent && !info.reported) return '黄金止付期内，立即拨打 96110 申请紧急止付，成功率最高！'
-				if (info.reported) return '已报案，配合警方调查，保存好证据等待追损结果。'
-				return '请尽快携带证据到属地派出所报案，越早报警冻结资金希望越大。'
-			}
-		},
+        computed: {
+            riskLevel() {
+                const info = this.session ? this.session.info : {}
+                return info.transferred || info.shared ? 'risk--high' : info.reported ? 'risk--mid' : 'risk--low'
+            },
+            riskText() {
+                const info = this.session ? this.session.info : {}
+                if (info.transferred) return '已发生资金转出，请立即联系银行或支付平台官方客服，并及时报警；无法保证追回。'
+                if (info.shared) return '曾开启共享或远程操作，请先停止可疑操作，使用安全设备核查账户。'
+                if (info.transferred === false) return '尚未转账，请保持暂停，通过官方渠道核实对方身份。'
+                return '信息尚不完整，不能判断实际损失；如已转账请立即联系银行并报警。'
+            }
+        },
 		methods: {
 			startScript() {
-				setTimeout(() => this.showStep(0), 600)
+				this.later(() => this.showStep(0), 600)
 			},
 			showStep(i) {
 				if (this.scriptAbort) return
@@ -224,73 +213,51 @@
 					return
 				}
 				this.scriptIndex = i
+				this.playing = true
 				this.expect = ''
 				this.scriptDone = false
 				const step = steps[i]
 				const bots = step.bot || []
 				let delay = 700
 				bots.forEach((t) => {
-					setTimeout(() => {
+					this.later(() => {
 						if (this.scriptAbort) return
 						this.messages.push({ type: 'bot', text: t })
 						this.scrollBottom()
 					}, delay)
 					delay += 1100
 				})
-				setTimeout(() => {
+				this.later(() => {
 					if (this.scriptAbort) return
 					// 到达第三幕：开放六步方案、案件档案与设备安全检查
 					if (i >= this.script.emergencyAt) {
 						this.planned = true
 						if (this.currentStep < 1) this.currentStep = 1
 					}
-					// 剧本里用户说出“已经报警”之后，档案同步为已报警
-					if (i >= this.script.reportedAt + 1) {
-						this.session.info.reported = true
-					}
+					this.playing = false
 					this.expect = step.expect || ''
 					this.scriptDone = !!(step.done && !step.expect)
 					// 该步没有用户台词、也不是结束幕 → 自动续播下一步
 					if (!this.expect && !this.scriptDone) {
-						setTimeout(() => this.showStep(i + 1), 1400)
+						this.later(() => this.showStep(i + 1), 1400)
 					}
 					this.scrollBottom()
 				}, delay + 300)
 			},
 			// 从用户这句话里补充/修正案情，让后续建议真正围绕他的情况
-			updateInfo(text) {
-				if (!this.session) this.session = RescueAgent.createSession()
-				const info = this.session.info || (this.session.info = {})
-				const t = text || ''
-				const amt = t.match(/(\d[\d,]*(?:\.\d+)?)\s*(万|千|百|元|块)/)
-				if (amt) info.amount = '约 ' + amt[1].replace(/,/g, '') + amt[2]
-				if (/(已报警|报过警|报过案|报了案|已报案|打过110|做完笔录|受案回执)/.test(t)) info.reported = true
-				else if (/(还没报警|还没报|没有报警|没报警|未报警|没报案|未报案)/.test(t)) info.reported = false
-				if (/(刚刚|刚才|刚转|几分钟|半小时|一小时|今天)/.test(t)) info.time = '刚发生不久'
-				else if (/(昨天|前天|几天前|一周|上个星期|上个月)/.test(t)) info.time = '已过去较久'
-				const typeMap = [
-					{ k: /(刷单|返利|做任务)/, v: '刷单返利' },
-					{ k: /(客服|退款|理赔)/, v: '冒充客服退款' },
-					{ k: /(投资|理财|炒股|导师|平台)/, v: '虚假投资理财' },
-					{ k: /(贷款|额度|解冻金)/, v: '网络贷款诈骗' },
-					{ k: /(公检法|检察院|安全账户)/, v: '冒充公检法' },
-					{ k: /(杀猪盘|网恋|交友)/, v: '杀猪盘' },
-					{ k: /(熟人|领导|亲戚|借钱)/, v: '冒充熟人借钱' },
-					{ k: /(招聘|求职|HR|面试|入职)/, v: '求职诈骗' }
-				]
-				const hit = typeMap.find(x => x.k.test(t))
-				if (hit) info.type = hit.v
-				// 案情要素齐了就展示档案、设备检查与二次诈骗预警
-				if (info.type) this.planned = true
-			},
+            updateInfo(text) {
+                updateCaseInfo(this.session.info, text)
+                this.sources = retrieveKnowledge(text + ' 报案 止付').filter(e => e.url)
+            },
 			async send() {
 				const text = (this.draft || '').trim()
-				if (!text || this.thinking) return
+				if (!text || this.thinking || this.playing) return
 				// 剧本阶段：说得接近剧本台词才继续播放；否则说明用户真在提问，转为真实咨询
 				if (this.script && !this.scriptDone) {
-					if (this.expect && similar(text, this.expect)) {
+					if (this.expect && matchesScript(text, this.expect)) {
 						this.draft = ''
 						this.messages.push({ type: 'user', text })
+						this.updateInfo(text)
 						this.expect = ''
 						this.scrollBottom()
 						this.showStep(this.scriptIndex + 1)
@@ -300,14 +267,16 @@
 					this.scriptAbort = true
 					this.script = null
 					this.scriptDone = true
-					this.session.info = { type: '', time: '', amount: '', reported: false }
-					this.session.stage = 4
+					this.session = RescueAgent.createSession()
+					this.cancelPlayback()
+					this.session.stage = 0
 					this.planned = false
 				}
 				this.draft = ''
+				this.playing = true
 				this.messages.push({ type: 'user', text })
 				this.scrollBottom()
-				this.updateInfo(text)
+				this.sources = retrieveKnowledge(text + ' 报案 止付').filter(e => e.url)
 				// 救助 Agent：追问式状态机 → 还原案情后输出定制六步方案
 				const result = RescueAgent.reply(this.session, text)
 				let texts = result.texts || []
@@ -328,6 +297,7 @@
 						maxTokens: 400
 					})
 					this.thinking = false
+					if (!this._alive) return
 					if (res && res.ok && res.texts && res.texts.length) {
 						texts = res.texts
 						if (result.plan) {
@@ -337,15 +307,16 @@
 				}
 				let delay = 700
 				texts.forEach((t) => {
-					setTimeout(() => {
+					this.later(() => {
 						this.messages.push({ type: 'bot', text: t })
 						this.scrollBottom()
 					}, delay)
 					delay += 1100
 				})
+				this.later(() => { this.playing = false }, delay)
 				// 方案生成后，开放六步打卡
 				if (result.plan) {
-					setTimeout(() => {
+					this.later(() => {
 						this.planned = true
 						this.currentStep = 1
 						if (!hasLLM()) {
@@ -355,25 +326,17 @@
 					}, delay + 200)
 				}
 			},
-			tapStep(s) {
-				if (s.step > this.currentStep + 1 && !this.planned) {
-					uni.showToast({ title: '请先完成前面的步骤', icon: 'none' })
-					return
-				}
-				if (s.step > this.currentStep) {
-					this.currentStep = s.step
-				}
-				this.messages.push({ type: 'user', text: '第' + s.step + '步：' + s.title })
-				setTimeout(() => {
-					this.messages.push({
-						type: 'bot',
-						text: '【第' + s.step + '步 · ' + s.title + '】' + s.desc +
-							(s.step < 6 ? ' 完成后可点击下方下一步继续。' : ' 六步全部完成！后续请配合警方调查，耐心等待追损结果。')
-					})
-					this.scrollBottom()
-				}, 500)
-				this.scrollBottom()
-			},
+            tapStep(s) {
+                this.currentStep = s.step
+                this.messages.push({ type: 'bot', text: '【第' + s.step + '步 · ' + s.title + '】' + s.desc })
+                this.scrollBottom()
+            },
+            completeCurrentStep() {
+                if (!this.currentStep) return
+                if (!this.completedSteps.includes(this.currentStep)) this.completedSteps.push(this.currentStep)
+                uni.showToast({ title: '已记录完成状态', icon: 'success' })
+            },
+            copySource(source) { uni.setClipboardData({ data: source.url }) },
 			callPhone(num) {
 				uni.showModal({
 					title: '拨打 ' + num,
@@ -385,9 +348,12 @@
 					}
 				})
 			},
+			// 滚到最新一条对话，而不是滚到页面底部；否则新消息会被下方六步方案卡片挡住。
 			scrollBottom() {
-				setTimeout(() => {
-					uni.pageScrollTo({ scrollTop: 999999, duration: 120 })
+				this.later(() => {
+					const index = this.messages.length - 1
+					if (index >= 0) uni.pageScrollTo({ selector: '#r' + index, offsetTop: -90, duration: 200 })
+					else uni.pageScrollTo({ scrollTop: 999999, duration: 120 })
 				}, 80)
 			}
 		}
@@ -395,6 +361,7 @@
 </script>
 
 <style scoped>
+.complete-step, .source-row { font-size: 24rpx; color: var(--accent); padding-top: 24rpx; line-height: 1.6; }
 	.rescue-page {
 		min-height: 100vh;
 		background-color: var(--bg);

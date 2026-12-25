@@ -1,0 +1,138 @@
+// 测试已构建的 H5，不发出真实模型请求，不拨打热线。
+import { createRequire } from 'node:module'
+import { spawn } from 'node:child_process'
+import { writeFile, mkdir } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+const { chromium } = createRequire(import.meta.url)('playwright')
+const base = process.env.BASE_URL || 'http://127.0.0.1:4173'
+const out = process.env.SMOKE_OUTPUT || 'test-artifacts'
+await mkdir(out, { recursive: true })
+let server, browser
+const passed = [], errors = []
+try {
+  if (process.env.SMOKE_START_SERVER === '1') {
+    server = spawn(process.execPath, ['scripts/serve.mjs'], { env: { ...process.env, PORT: new URL(base).port } })
+    await new Promise((resolve, reject) => { server.stdout.once('data', resolve); server.once('error', reject); server.once('exit', code => reject(new Error('server exited: ' + code))) })
+  }
+  browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'msedge' })
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
+  page.on('response', response => { if (response.status() >= 400 && !response.url().includes('favicon')) errors.push(response.status() + ' ' + response.url()) })
+  const active = () => page.locator('uni-page:visible').last()
+  const route = async path => { await page.goto(base + '/#/' + path, { waitUntil: 'networkidle' }) }
+  const screenshot = async name => { await page.waitForTimeout(450); return page.screenshot({ path: out + '/' + name + '.png', fullPage: true }) }
+  await page.goto(base, { waitUntil: 'networkidle' })
+  await page.getByText('游客模式体验', { exact: true }).waitFor()
+  await screenshot('01-login')
+  await page.getByText('游客模式体验', { exact: true }).click()
+  await active().locator('.mode-card').first().waitFor()
+  await screenshot('02-home')
+  passed.push('游客登录与首页')
+
+  await route('pages/chat-1v1/chat-1v1?name=' + encodeURIComponent('刷单返利'))
+  await active().locator('.choice-btn').first().waitFor()
+  await active().locator('.choice-btn').nth(2).click()
+  await active().locator('.end-btn').click()
+  await active().locator('.ring-score').waitFor()
+  const low = Number(await active().locator('.ring-score').innerText())
+  assert.ok(low <= 49 && low >= 0)
+  assert.ok((await active().innerText()).includes('失误回放'))
+  const firstReportURL = page.url()
+  await screenshot('03-risk-report')
+  passed.push('高危抉择、提前结束与本场失误报告')
+
+  await active().getByText('回到首页', { exact: true }).click()
+  await active().locator('.today-title').waitFor()
+  assert.equal(await active().locator('.today-title').innerText(), '刷单返利')
+  await route('pages/mistake-book/mistake-book')
+  await active().locator('.mb-card').first().waitFor()
+  await active().getByText('标为已掌握', { exact: true }).first().click()
+  await page.reload({ waitUntil: 'networkidle' })
+  await active().getByText('重新巩固', { exact: true }).first().waitFor()
+  await screenshot('04-mistakes')
+  passed.push('错题收录、掌握状态持久化与推荐加练')
+
+  await route('pages/chat-1v1/chat-1v1?name=' + encodeURIComponent('冒充公检法'))
+  await active().locator('.choice-btn').first().waitFor()
+  await active().locator('.input-bar input').fill('我不会提供验证码')
+  await active().locator('.send-btn').click()
+  await active().getByText(/明确拒绝提供敏感信息/).waitFor()
+  await active().locator('.end-btn').click()
+  await active().locator('.ring-score').waitFor()
+  assert.ok(Number(await active().locator('.ring-score').innerText()) >= 75)
+  assert.ok((await active().innerText()).includes('待观察'))
+  assert.ok((await active().innerText()).includes('未记录明显失误'))
+  await screenshot('05-safe-report')
+  await active().locator('.log-tab').nth(1).click()
+  assert.equal(Number(await active().locator('.ring-score').innerText()), low)
+  assert.ok((await active().innerText()).includes('刷单返利'))
+  passed.push('自由输入否定句、未覆盖维度与历史报告同步切换')
+
+  await route('pages/report/report?id=does-not-exist')
+  await active().locator('.ring-score').waitFor()
+  assert.equal((await active().locator('.ring-score').innerText()).trim(), '—')
+  passed.push('无关联会话不套用其他报告')
+
+  await route('pages/multi-chat/multi-chat?scene=' + encodeURIComponent('杀猪盘'))
+  await active().locator('.contact-card').first().waitFor()
+  await active().locator('.contact-card').nth(1).click()
+  await active().locator('.bubble').first().waitFor()
+  const normalText = await active().innerText()
+  assert.ok(!normalText.includes('保本收益'))
+  await page.waitForTimeout(2200)
+  await active().locator('.mark-mini').first().click()
+  await page.waitForTimeout(2700)
+  await page.goBack()
+  await active().locator('.contact-card').first().waitFor()
+  await active().locator('.contact-card').first().click()
+  await active().locator('.mark-mini').first().waitFor()
+  await active().locator('.mark-mini').first().click()
+  await active().getByText('查看评估报告', { exact: true }).click()
+  await active().locator('.ring-score').waitFor()
+  assert.ok((await active().innerText()).includes('误标'))
+  assert.equal(await active().locator('.replay-card').count(), 1)
+  await screenshot('06-multi-report')
+  passed.push('多人训练跨联系人保留标记事件与同场复盘')
+
+  await route('pages/rescue/rescue')
+  await active().locator('.bubble').first().waitFor()
+  await page.waitForTimeout(1500)
+  assert.equal(await active().locator('.dossier-card').count(), 0)
+  await active().locator('.input-bar input').fill('我在投资平台昨天转了2000元，尚未报警，没有开启屏幕共享')
+  await active().locator('.send-btn').click()
+  await active().locator('.dossier-card').waitFor()
+  const dossier = await active().locator('.dossier-card').innerText()
+  assert.ok(dossier.includes('2000元') && !dossier.includes('20,000'))
+  assert.ok(dossier.includes('尚未报警'))
+  assert.ok(!(await active().innerText()).includes('成功率最高'))
+  await active().locator('.step-row').first().click()
+  assert.equal(await active().locator('.step-num--done').count(), 0)
+  await active().locator('.complete-step').click()
+  assert.equal(await active().locator('.step-num--done').count(), 1)
+  await screenshot('07-rescue')
+  passed.push('真实案情不预填、已知信息提取与明确打卡')
+
+  await route('pages/chat-1v1/chat-1v1?name=invalid')
+  await route('pages/home/home')
+  await page.waitForTimeout(3500)
+  await active().locator('.mode-card').first().waitFor()
+  passed.push('非法场景回落与播放中退出')
+
+  await route('pages/profile/profile')
+  await active().getByText('🌙 深色紫', { exact: true }).click()
+  await active().locator('.page--dark').waitFor()
+  await screenshot('08-dark-profile')
+  passed.push('主题切换与个人页')
+  assert.deepEqual(errors, [])
+  await writeFile(out + '/result.json', JSON.stringify({ passed, errors, firstReportURL }, null, 2))
+  console.log(JSON.stringify({ passed, errors }, null, 2))
+} catch (error) {
+  await writeFile(out + '/failure.json', JSON.stringify({ passed, errors, error: error.stack }, null, 2))
+  throw error
+} finally {
+  if (browser) await browser.close()
+  if (server) server.kill()
+}

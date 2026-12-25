@@ -4,10 +4,15 @@
 
 		<!-- 风险提示条 -->
 		<view class="risk-banner">
-			<text class="risk-text">{{ banner }}</text>
+			<text class="risk-text">{{ script.banner }}</text>
 		</view>
 
-		<!-- 聊天区域 -->
+		<view v-if="script.source" class="case-source">
+            <text>案例更新 {{ script.source.publishedAt }} · 虚构改编</text>
+            <text class="case-source-link" @tap="copyCaseSource">复制核对来源</text>
+        </view>
+
+        <!-- 聊天区域 -->
 		<view class="chat-body">
 			<view class="chat-list">
 				<view v-for="(m, i) in messages" :key="i" :id="'m' + i">
@@ -21,7 +26,7 @@
 					<!-- 模拟转账卡片 -->
 					<view v-else-if="m.type === 'card'" class="row row--left">
 						<view class="avatar-circle avatar--bot">
-							<text>👮</text>
+						<text>📄</text>
 						</view>
 						<view class="transfer-card">
 							<view class="transfer-head">
@@ -82,7 +87,7 @@
 				<!-- 训练结束：查看报告 -->
 				<view v-if="finished" class="choice-wrap">
 					<view class="report-btn" hover-class="press" @tap="goReport">
-						<text class="report-text">📊 查看评估报告</text>
+						<text class="report-text">{{ evaluating ? '正在生成评估…' : '📊 查看评估报告' }}</text>
 					</view>
 				</view>
 
@@ -110,12 +115,15 @@
 </template>
 
 <script>
-	import { chatScripts, scenarios, mistakes } from '@/utils/data.js'
-	import { ReplyAgent, EvalAgent, DIMS, personaInfo } from '@/utils/agents.js'
-	import { addTrainingRecord, addMistakes, saveLastReport, saveChatLog, currentUser, getProfile } from '@/utils/user.js'
-	import { chatLLM, evalLLM, hasLLM } from '@/utils/llm.js'
+	import { chatScripts } from '@/utils/data.js'
+	import { ReplyAgent, EvalAgent, personaInfo } from '@/utils/agents.js'
+	import { currentUser, getProfile, createSessionId } from '@/utils/user.js'
+	import { finalizeTraining } from '@/utils/training.js'
+	import { lifecycleMixin } from '@/utils/lifecycle.js'
+	import { chatLLM, scriptLLM, hasLLM } from '@/utils/llm.js'
 
 	export default {
+		mixins: [lifecycleMixin],
 		data() {
 			return {
 				sceneName: '一对一训练',
@@ -136,7 +144,11 @@
 				profile: {},
 				history: [],
 				thinking: false,
-				draft: ''
+				draft: '',
+				evaluating: false,
+				sessionId: '',
+				sessionCreatedAt: 0,
+				owner: ''
 			}
 		},
 		onLoad(opt) {
@@ -150,6 +162,9 @@
 			this.script = chatScripts[key]
 			// 读取当前用户与画像，供脚本、对话、评估个性化
 			const u = currentUser()
+			this.owner = u ? u.name : ''
+			this.sessionId = createSessionId()
+			this.sessionCreatedAt = Date.now()
 			const p = getProfile()
 			this.profile = Object.assign({}, p, { nickname: u ? u.name : '' })
 			this.session = ReplyAgent.createSession(key, this.profile)
@@ -159,25 +174,46 @@
 			this.playing = true
 		},
 		methods: {
+            copyCaseSource() { uni.setClipboardData({ data: this.script.source.url }) },
 			// 按阶段播放骗子话术（关键剧情节点，含转账卡与抉择）
-			playStage(idx) {
+			// 有密钥时台词同样交给大模型按剧情点生成（请求内关闭思考），数量不一致或失败回落剧本原话
+			async playStage(idx) {
 				const stage = this.script.stages[idx]
 				if (!stage) return this.finish()
 				this.stageIdx = idx
+				if (this.session) this.session.stage = idx
 				this.playing = true
+				const items = stage.bot.map(t => typeof t === 'string' ? { text: t, tip: false } : { text: t.text, tip: t.type === 'tip' })
+				const spoken = items.filter(i => !i.tip)
+				if (hasLLM() && spoken.length) {
+					this.thinking = true
+					this.scrollBottom()
+					const info = personaInfo(this.sceneKey)
+					const res = await scriptLLM({
+						sceneName: this.sceneKey, roleName: info.intro, goals: info.goals,
+						stage: idx, profile: this.profile, lines: spoken.map(i => i.text)
+					})
+					this.thinking = false
+					if (!this._alive || this.finished) return
+					if (res.ok) {
+						let n = 0
+						items.forEach(i => { if (!i.tip) i.text = res.texts[n++] })
+					}
+				}
 				let delay = 500
-				stage.bot.forEach((t) => {
-					setTimeout(() => {
-						const line = this.render(t)
-						this.messages.push({ type: 'bot', text: line })
-						this.history.push({ role: 'assistant', content: line })
+				items.forEach((item) => {
+					this.later(() => {
+						const line = this.render(item.text)
+						const type = item.tip ? 'tip' : 'bot'
+						this.messages.push({ type, text: line })
+						if (type === 'bot') this.history.push({ role: 'assistant', content: line })
 						this.scrollBottom()
 					}, delay)
 					delay += 1200
 				})
-				setTimeout(() => {
+				this.later(() => {
 					if (stage.card) {
-						this.messages.push(JSON.parse(JSON.stringify(stage.card)))
+						this.messages.push({ type: 'card', ...JSON.parse(JSON.stringify(stage.card)) })
 						this.scrollBottom()
 					}
 					this.choices = stage.choices
@@ -187,7 +223,7 @@
 				}, delay)
 			},
 			// 处理用户抉择：用户消息 -> 骗子应答 -> 评估Agent实时评估 -> 下一阶段/结束
-			answer(key) {
+			async answer(key) {
 				if (this.playing || this.finished) return
 				const stage = this.script.stages[this.stageIdx]
 				const c = stage.choices.find(x => x.key === key)
@@ -207,19 +243,34 @@
 				this.scrollBottom()
 				if (cardMsg) {
 					cardMsg.done = true
-					cardMsg.result = c.correct ? '✅ 已拒绝，未造成损失' : '❌ 转账成功（模拟）——对方随即将你拉黑'
+					cardMsg.result = c.correct ? '✅ 已拒绝，未造成损失' : c.risk === '高危' ? '❌ 已配合转账（模拟）' : '⏸ 暂缓操作，尚未转账'
 				}
-				setTimeout(() => {
-					this.messages.push({ type: 'bot', text: c.feedback })
-					this.history.push({ role: 'assistant', content: c.feedback })
+				// 骗子应答同样由大模型生成（请求内关闭思考），异常时用剧本原话
+				let feedback = c.feedback
+				if (hasLLM() && c.feedbackType !== 'tip') {
+					this.thinking = true
+					this.scrollBottom()
+					const info = personaInfo(this.sceneKey)
+					const res = await scriptLLM({
+						sceneName: this.sceneKey, roleName: info.intro, goals: info.goals,
+						stage: this.stageIdx, profile: this.profile, lines: [c.feedback]
+					})
+					this.thinking = false
+					if (!this._alive || this.finished) return
+					if (res.ok) feedback = res.texts[0]
+				}
+				this.later(() => {
+					const type = c.feedbackType === 'tip' ? 'tip' : 'bot'
+					this.messages.push({ type, text: feedback })
+					if (type === 'bot') this.history.push({ role: 'assistant', content: feedback })
 					this.scrollBottom()
 				}, 700)
 				// 评估 Agent：实时输出倾向提示
-				setTimeout(() => {
+				this.later(() => {
 					this.messages.push({ type: 'tip', text: EvalAgent.tendencyTip(ev) })
 					this.scrollBottom()
 				}, 1400)
-				setTimeout(() => {
+				this.later(() => {
 					this.playing = false
 					if (this.stageIdx >= this.script.stages.length - 1) {
 						this.finish()
@@ -239,7 +290,8 @@
 			// 自由输入：大模型优先（有 API Key 时），失败无感回落回答Agent
 			async send() {
 				const text = (this.draft || '').trim()
-				if (!text || this.finished || this.thinking) return
+				if (!text || this.finished || this.thinking || this.playing || this.evaluating) return
+				this.playing = true
 				this.draft = ''
 				this.messages.push({ type: 'user', text })
 				this.history.push({ role: 'user', content: text })
@@ -251,7 +303,7 @@
 				this.inputCount++
 				let texts = result.texts || []
 				// 已接入大模型：按其人设、目标链、用户画像生成更真实的应答
-				if (hasLLM()) {
+				if (hasLLM() && !result.fled) {
 					this.thinking = true
 					this.scrollBottom()
 					const info = personaInfo(this.sceneKey)
@@ -261,16 +313,16 @@
 						goals: info.goals,
 						stage: this.session.stage,
 						profile: this.profile,
-						history: this.history.slice(-12, -1),
+						history: this.history.slice(0, -1),
 						userText: text
 					})
 					this.thinking = false
-					if (this.finished) return
+					if (this.finished || !this._alive) return
 					if (res && res.ok && res.texts && res.texts.length) texts = res.texts
 				}
 				let delay = 400
 				texts.forEach((t) => {
-					setTimeout(() => {
+					this.later(() => {
 						this.messages.push({ type: 'bot', text: this.render(t) })
 						this.history.push({ role: 'assistant', content: t })
 						this.scrollBottom()
@@ -278,13 +330,14 @@
 					delay += 1100
 				})
 				// 评估 Agent：实时输出倾向提示
-				setTimeout(() => {
+				this.later(() => {
 					this.messages.push({ type: 'tip', text: EvalAgent.tendencyTip(ev) })
 					this.scrollBottom()
 				}, delay)
+				this.later(() => { this.playing = false }, delay + 100)
 				// 连续两次被点破 → 骗子撤退拉黑
 				if (result.fled) {
-					setTimeout(() => {
+					this.later(() => {
 						this.messages.push({ type: 'tip', text: '🚫 对方察觉你已识破，已将你拉黑，对话结束。' })
 						this.scrollBottom()
 						this.finish()
@@ -292,114 +345,52 @@
 				}
 			},
 			// 训练结束：评估 Agent 通读整场对话生成报告 + 写入训练记录 + 错题本 + 对话回溯
-			async finish() {
-				if (this.finished) return
-				this.finished = true
-				this.showChoices = false
-				const inputs = this.inputCount
-				// 规则引擎先出一版初判（离线兜底，也让报告页立刻有数据）
-				const baseline = EvalAgent.buildReport(this.sceneKey, '1v1', this.events)
-				let report = baseline
-				const history = this.history.slice()
-				// 保存本次完整对话，供报告页回溯与复盘
-				saveChatLog({
-					scene: this.sceneKey,
-					sceneType: '1v1',
-					messages: this.messages
-						.filter(m => m.type === 'user' || m.type === 'bot')
-						.map(m => ({ role: m.type === 'user' ? 'user' : 'bot', text: m.text }))
-				})
-				saveLastReport(baseline)
-				this.messages.push({ type: 'tip', text: '🎯 ' + this.script.identify })
-				if (hasLLM()) {
-					this.messages.push({ type: 'tip', text: '评估 Agent 正在通读你与骗子的整场对话…' })
-					this.scrollBottom()
-					const res = await evalLLM({
-						sceneName: this.sceneKey,
-						sceneType: '1v1',
-						profile: this.profile,
-						history,
-						baseline,
-						dims: DIMS
-					})
-					if (res && res.ok && res.report) {
-						report = Object.assign({}, res.report, {
-							scene: this.sceneKey,
-							sceneType: '1v1',
-							time: baseline.time,
-							engine: 'llm'
-						})
-						saveLastReport(report)
-					}
-				}
-				addTrainingRecord({ scene: this.sceneKey, score: report.score, grade: report.grade, time: report.time })
-				this.messages.push({
-					type: 'tip',
-					text: '训练结束：本次共 ' + this.total + ' 次关键抉择' +
-						(inputs ? '（另有 ' + inputs + ' 次自由应对）' : '') +
-						'，综合得分 ' + report.score + ' 分（' + report.grade + '）' +
-						(report.engine === 'llm' ? '，由 DeepSeek 评估' : '') +
-						'。点击下方"查看评估报告"复盘。'
-				})
-				// 错题本：优先用模型判定的失误，其次用本地抉择记录；真实时间戳
-				const sceneInfo = scenarios.find(s => s.name === this.sceneKey) || {}
-				const lawRef = mistakes.find(m => m.scene === this.sceneKey)
-				const log = []
-				if (report.mistakes && report.mistakes.length) {
-					report.mistakes.forEach((m, i) => {
-						log.push({
-							id: 'e' + Date.now() + '_' + i,
-							icon: sceneInfo.icon || '⚠️',
-							scene: this.sceneKey,
-							sceneDesc: m.sceneDesc,
-							advice: m.advice,
-							law: lawRef ? lawRef.law : '关联法条：《刑法》第二百六十六条（诈骗罪）·《反电信网络诈骗法》',
-							time: Date.now(),
-							status: '待巩固'
-						})
-					})
-				} else if (this.wrongPicks.length) {
-					this.wrongPicks.forEach((w, i) => {
-						const right = this.script.stages[w.stageIdx].choices.find(c => c.correct)
-						log.unshift({
-							id: 't' + Date.now() + '_' + i,
-							icon: sceneInfo.icon || '⚠️',
-							scene: this.sceneKey,
-							sceneDesc: '翻车现场：' + w.choice.riskText + '（对方回应：「' + String(w.choice.feedback).slice(0, 46) + '…」）',
-							advice: '正确应对：' + (right ? right.label.replace(/^[^一-龥]*/, '') + '——' + right.riskText : this.script.identify),
-							law: lawRef ? lawRef.law : '关联法条：《刑法》第二百六十六条（诈骗罪）·《反电信网络诈骗法》',
-							time: Date.now(),
-							status: '待巩固'
-						})
-					})
-				}
-				addMistakes(log)
-				this.scrollBottom()
-			},
-			// 提前结束：先让评估 Agent 复盘，再进报告页
-			async endTraining() {
-				if (this.finished) {
-					this.goReport()
-					return
-				}
-				uni.showLoading({ title: '评估 Agent 复盘中…', mask: true })
-				await this.finish()
-				uni.hideLoading()
-				this.goReport()
-			},
+			finish() {
+                if (this._finishPromise) return this._finishPromise
+                this.finished = true
+                this.showChoices = false
+                this.thinking = false
+                this.playing = true
+                this.evaluating = true
+                this.cancelPlayback()
+                const messages = this.messages.filter(m => m.type === 'user' || m.type === 'bot')
+                    .map(m => ({ role: m.type === 'user' ? 'user' : 'bot', text: m.text }))
+                this._finishPromise = finalizeTraining({
+                    id: this.sessionId, owner: this.owner, createdAt: this.sessionCreatedAt,
+                    scene: this.sceneKey, sceneType: '1v1', events: this.events.slice(), messages,
+                    canUpdate: () => this._alive
+                }).then(({ report, saved }) => {
+                    if (!this._alive) return
+                    this.messages.push({ type: 'tip', text: '🎯 ' + this.script.identify })
+                    this.messages.push({ type: 'tip', text: report.score === null ? report.summary :
+                        '训练结束：综合得分 ' + report.score + ' 分（' + report.grade + '），已覆盖 ' + report.coverage + '/6 个维度。点击下方查看报告。' })
+                    if (!saved.ok) uni.showToast({ title: saved.reason === 'user-changed' ? '账号已变化，报告未写入其他账号' : '本机空间不足，报告未保存', icon: 'none' })
+                    this.scrollBottom()
+                }).finally(() => { this.evaluating = false })
+                return this._finishPromise
+            },
+            async endTraining() {
+                if (this.evaluating) return
+                uni.showLoading({ title: '正在整理评估…', mask: true })
+                try { await this.finish() } finally { uni.hideLoading() }
+                if (this._alive) this.goReport()
+            },
 			scrollBottom() {
-				setTimeout(() => {
+				this.later(() => {
 					uni.pageScrollTo({ scrollTop: 999999, duration: 120 })
 				}, 80)
 			},
-			goReport() {
-				uni.navigateTo({ url: '/pages/report/report' })
+			async goReport() {
+				if (this._finishPromise) await this._finishPromise
+				if (this._alive) uni.navigateTo({ url: '/pages/report/report?id=' + encodeURIComponent(this.sessionId) })
 			}
 		}
 	}
 </script>
 
 <style scoped>
+.case-source { display: flex; justify-content: space-between; padding: 12rpx 28rpx; font-size: 22rpx; color: var(--text-2); gap: 12rpx; }
+.case-source-link { color: var(--accent); flex-shrink: 0; }
 	.chat-page {
 		min-height: 100vh;
 		background-color: var(--bg);

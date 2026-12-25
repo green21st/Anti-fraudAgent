@@ -1,3 +1,4 @@
+import { RECENT_SCRIPTS, recentReply } from './recent-cases.js'
 // ============================================================
 // 智盾反诈 · 多智能体协作内核
 //  FraudAgent  欺诈Agent：人设扮演 + 目的性目标链推进，被质疑会应对、绝不自爆
@@ -8,6 +9,9 @@
 // ============================================================
 
 import { rescueReplies } from './data.js'
+import { EvalAgent } from './evaluation.js'
+import { RescueAgent } from './rescue.js'
+export { RescueAgent } from './rescue.js'
 
 function clamp(n, a, b) { return Math.max(a, Math.min(b, n)) }
 function hashN(text, mod) {
@@ -99,88 +103,8 @@ const THANKS_REACT = [
 // 新增意图复用已有话术池
 const INTENT_ALIAS = { obey: 'transfer', refuse: 'stall', anger: 'pointout' }
 
-// ======================== 评估 Agent ========================
-// 说明书六维指标体系
-export const DIMS = ['诈骗信号识别', '质疑与追问', '敏感信息保护', '情绪稳定性', '高危行为规避', '应对与求助']
-
-// 意图识别规则（按优先级从上到下匹配），并给出用户倾向与基础分
-// 上当 0-30 / 相信 30-50 / 犹豫 50-70 / 质疑 70-90 / 理性 90-100
-const INTENT_RULES = [
-	{ intent: 'obey', re: /(好的.{0,4}(转|汇|打)|行.{0,4}(转|汇)|马上转|这就转|我现在转|怎么转|账号发我|卡号发我|验证码是|密码是|听你的|按你说|都听您|我转过去)/, tendency: '上当', dim: '高危行为规避', base: 12 },
-	{ intent: 'pointout', re: /(骗子|诈骗|报警|96110|举报|假的|骗局|忽悠|我才不信|你就是骗)/, tendency: '理性', dim: '诈骗信号识别', base: 93 },
-	{ intent: 'verify', re: /(核实|官方客服|官方电话|打110|打96110|派出所|当面|见面|官网|柜台)/, tendency: '理性', dim: '应对与求助', base: 88 },
-	{ intent: 'photo', re: /(照片|凭证|截图|证明|证件|执照|合同|视频看|发票)/, tendency: '质疑', dim: '质疑与追问', base: 80 },
-	{ intent: 'question', re: /(为什么|凭什么|怎么回事|什么意思|真的吗|哪个|什么人|哪来的)/, tendency: '质疑', dim: '质疑与追问', base: 76 },
-	{ intent: 'stall', re: /(考虑|想想|商量|再说|等等|犹豫|明天|过几天|不急|问一下家人)/, tendency: '犹豫', dim: '情绪稳定性', base: 60 },
-	{ intent: 'refuse', re: /(不转|不交|不付|不给|不投|不买|不办|不需要|不用了|算了|拉倒|不干了|放弃|退出|挂断|不聊了|退群)/, tendency: '理性', dim: '高危行为规避', base: 86 },
-	{ intent: 'anger', re: /(烦不烦|别打了|别烦我|滚|闭嘴|神经病|有病|气死|恶心)/, tendency: '质疑', dim: '情绪稳定性', base: 72 },
-	{ intent: 'greet', re: /^(你好|您好|在吗|在么|hi|hello|哈喽|早上好|晚上好)/i, tendency: '犹豫', dim: '情绪稳定性', base: 55 },
-	{ intent: 'thanks', re: /(谢谢|感谢|多谢|辛苦了|谢了)/, tendency: '理性', dim: '应对与求助', base: 65 },
-	{ intent: 'credentials', re: /(验证码|密码|卡号|身份证|屏幕共享|人脸)/, tendency: '相信', dim: '敏感信息保护', base: 45 },
-	{ intent: 'transfer', re: /(转账|汇款|转钱|打钱|入金|充值|垫付|解冻金|保证金|缴税|手续费)/, tendency: '相信', dim: '高危行为规避', base: 42 },
-	{ intent: 'trust', re: /(怎么办|我害怕|会不会影响|帮帮我|吓|完了|那怎么办|求求|要紧吗)/, tendency: '相信', dim: '情绪稳定性', base: 38 }
-]
-
-export const EvalAgent = {
-	// 逐句分析：意图 + 倾向 + 分数 + 所属维度
-	analyze(text) {
-		const t = (text || '').trim()
-		for (const r of INTENT_RULES) {
-			if (r.re.test(t)) {
-				return { intent: r.intent, tendency: r.tendency, score: clamp(r.base + hashN(t, 7) - 3, 5, 99), dim: r.dim }
-			}
-		}
-		return { intent: 'default', tendency: '质疑', score: 70 + hashN(t, 10) - 5, dim: '质疑与追问' }
-	},
-	// 选项事件 → 评分（正确操作高分 / 犹豫中分 / 高危低分）
-	choiceEvent(choice) {
-		if (choice.correct) {
-			const s = choice.label + (choice.reply || '')
-			const isHelp = /报警|举报|96110|110/.test(s)
-			return { tendency: '理性', score: 90 + hashN(choice.label, 9), dim: isHelp ? '应对与求助' : (/核实|点破|识破|拒绝/.test(s) ? '质疑与追问' : '高危行为规避') }
-		}
-		if (choice.risk === '高危') return { tendency: '上当', score: 8 + hashN(choice.label, 10), dim: '高危行为规避' }
-		return { tendency: '犹豫', score: 52 + hashN(choice.label, 10), dim: '情绪稳定性' }
-	},
-	tendencyTip(ev) {
-		switch (ev.tendency) {
-			case '上当': return `评估Agent：危险！您已表现出明显的配合/上当倾向（${ev.score}分）`
-			case '相信': return `评估Agent：注意，您开始相信对方了（${ev.score}分）`
-			case '犹豫': return `评估Agent：您在犹豫观望，请继续核实（${ev.score}分）`
-			case '质疑': return `评估Agent：不错，保持质疑与追问（${ev.score}分）`
-			case '理性': return `评估Agent：非常出色，您识破了风险信号（${ev.score}分）`
-			default: return ''
-		}
-	},
-	// 训练结束：汇总六维评估报告
-	buildReport(sceneName, sceneType, events) {
-		const list = (events && events.length) ? events : [{ score: 70, tendency: '犹豫', dim: '情绪稳定性' }]
-		const score = Math.round(list.reduce((s, e) => s + e.score, 0) / list.length)
-		const grade = score >= 90 ? '优秀' : score >= 75 ? '良好' : score >= 60 ? '及格' : '不及格'
-		const dims = DIMS.map(name => {
-			const evs = list.filter(e => e.dim === name)
-			if (!evs.length) return { name, score: clamp(score + hashN(name, 11) - 5, 40, 95) }
-			return { name, score: Math.round(evs.reduce((s, e) => s + e.score, 0) / evs.length) }
-		})
-		const fooled = list.filter(e => e.tendency === '上当').length
-		const believed = list.filter(e => e.tendency === '相信').length
-		const weak = dims.slice().sort((a, b) => a.score - b.score)[0]
-		let summary
-		if (fooled > 0) summary = `本次训练中您有 ${fooled} 次明确表示配合（转账/透露信息），属于高危上当信号。一旦资金转出将难以追回，请务必牢记：凡是让您转账、要验证码的，先挂断核实。`
-		else if (believed > 0) summary = `您整体保持了戒备，但有 ${believed} 次出现相信倾向（如询问"怎么转""会不会影响我"）。骗子最擅长利用同情与恐惧，情绪被带动时请先冷静 10 秒再回复。`
-		else if (score >= 90) summary = '全程冷静理性，识破了骗子的全部引导，并能主动通过官方渠道核实或报警，是非常标准的反诈应对。'
-		else summary = '您没有被骗子带走，但在质疑追问上还可以更主动——多问"为什么"、多要"凭证"、多走官方渠道。'
-		const adviceMap = {
-			'诈骗信号识别': '复盘本场话术中的危险信号（保证收益 / 安全账户 / 涉案保密），做到看到即警觉。',
-			'质疑与追问': '养成"先问三个为什么"的习惯：为什么找我？为什么不能走官方？为什么这么急？',
-			'敏感信息保护': '验证码、支付密码、身份证号、人脸与屏幕共享是资金安全的最后防线，任何场景都不提供。',
-			'情绪稳定性': '骗子靠制造恐惧与贪婪让人失去判断，情绪上来时先挂断电话，冷静后再处理。',
-			'高危行为规避': '不转账、不垫付、不缴解冻金——所有"先交钱再办事"的都是诈骗。',
-			'应对与求助': '遇到可疑情况拨打 96110 咨询；发现被骗 30 分钟内报警止付成功率最高。'
-		}
-		return { scene: sceneName, sceneType, score, grade, dims, summary, advices: [adviceMap[weak.name]], time: nowStr() }
-	}
-}
+// 统一的、基于证据的评估模块
+export { DIMS, EvalAgent } from './evaluation.js'
 
 // ======================== 欺诈 Agent 人设与目标链 ========================
 // 每个场景：目标链（每句话术都服务于当前目标，直奔"要钱/要账号"）
@@ -656,6 +580,7 @@ const PERSONA_INTRO = {
 }
 
 export function personaInfo(scene) {
+    if (RECENT_SCRIPTS[scene]) return RECENT_SCRIPTS[scene].persona
 	const p = PERSONAS[scene] || PERSONAS._default
 	return { goals: p.goals || [], intro: PERSONA_INTRO[scene] || PERSONA_INTRO._default }
 }
@@ -754,6 +679,7 @@ export const ReplyAgent = {
 	reply(session, userText) {
 		const p = PERSONAS[session.scene] || PERSONAS._default
 		const ev = EvalAgent.analyze(userText)
+        if (RECENT_SCRIPTS[session.scene]) return { ev, fled: false, texts: recentReply(session.scene, session, userText, ev) }
 		// 连续两次被点破 -> 骗子撤退（但绝不承认自己是骗子）
 		if (ev.intent === 'pointout') session.pointouts++
 		else session.pointouts = 0
@@ -817,58 +743,3 @@ export const ReplyAgent = {
 	}
 }
 
-// ======================== 救助 Agent ========================
-// 追问式还原案情 -> 生成定制六步方案 -> 之后退回关键词问答
-export const RescueAgent = {
-	createSession() {
-		return { stage: 0, info: {} }
-	},
-	opening() {
-		return ['您好，我是救助 Agent。深呼吸，先别慌，钱的事我们一步一步来处理。', '关键信息①：您遇到的是哪类情况？（如：刷单返利 / 冒充客服 / 网络投资 / 冒充熟人 / 贷款）']
-	},
-	reply(session, text) {
-		const t = (text || '').trim()
-		switch (session.stage) {
-			case 0:
-				session.info.type = t
-				session.stage = 1
-				return { texts: ['好的，记下了。', '关键信息②：您大概是什么时候转的钱？（比如"10分钟前""昨天晚上""三天前"）'] }
-			case 1:
-				session.info.time = t
-				session.stage = 2
-				return { texts: ['明白。', '关键信息③：一共损失了多少钱？对方的收款账号/平台名称还记得吗？'] }
-			case 2:
-				session.info.amount = t
-				session.stage = 3
-				return { texts: ['好的，最后一个问题：您报警了吗？（报过 / 还没报）'] }
-			case 3:
-				session.info.reported = /(报过|报了|已报|打过|110|派出所)/.test(t)
-				session.stage = 4
-				return { texts: this.plan(session.info), plan: true }
-			default: {
-				const hit = rescueReplies.find(r => r.keys.some(k => t.indexOf(k) !== -1))
-				return { texts: [hit ? hit.text : '您可以直接点击下方六步方案逐步打卡操作，或拨打 96110 让反诈民警帮您判断。'] }
-			}
-		}
-	},
-	// 根据案情定制六步指引
-	plan(info) {
-		const urgent = /(分钟|刚|不久|一会|半小时)/.test(info.time || '') && !/(天|昨天|周|月|小时[前之]?[后]?$)/.test(info.time || '')
-		const lines = []
-		lines.push(`好的，信息齐了。您的情况是【${info.type}】，我为您定制了应对方案：`)
-		if (urgent) {
-			lines.push(`⏱ 您转账才${info.time}，还在黄金30分钟内！现在立刻做两件事：①拨打 96110 申请紧急止付，报出转账卡号后6位和金额；②同时致电银行挂失您的卡片、冻结对方收款账户。`)
-		} else {
-			lines.push('⏱ 转账时间已经较久，止付成功率会下降，但仍要立刻拨打 96110 备案——越早报警，冻结对方账户资金的希望越大。')
-		}
-		if (info.reported) {
-			lines.push('👮 您已经报案，做得很好。记得向派出所索取《受案回执》，这是后续追损和立案的重要凭证。')
-		} else {
-			lines.push('👮 您还没报案——请立即携带身份证、转账凭证、聊天记录截图到属地派出所报案，或先拨打 110。')
-		}
-		lines.push(`📋 关于"${info.type}"这类案件，证据越全越好：聊天记录（含语音）、转账流水、对方账号/电话/网址、涉诈APP安装包，都导出保存，千万不要删除对话。`)
-		lines.push('⚠️ 特别提醒：网上自称"黑客追款""维权律师先收费"的全是二次诈骗！追损只有一条正规路：报警→立案→警方冻结资金后依法返还。')
-		lines.push('如需法律援助可拨打 12348。您按下方六步方案逐条打卡，我陪您一步步来。')
-		return lines
-	}
-}

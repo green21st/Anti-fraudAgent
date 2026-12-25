@@ -2,10 +2,14 @@
     "name" : "智盾反诈",
     "appid" : "__UNI__57D8E15",
     "description" : "反诈Agent智能训练与法律自救App",
-    "versionName" : "1.0.0",
-    "versionCode" : "100",
+    "versionName" : "1.2.0",
+    "versionCode" : "120",
     "vueVersion" : "3",
     "locale" : "zh-Hans",
+    /* App 端默认竖屏 */
+    "app-plus" : {
+        "screenOrientation" : [ "portrait-primary" ]
+    },
     /* 小程序特有相关 */
     "mp-weixin" : {
         "appid" : "",
@@ -18,11 +22,6 @@
         "enable" : false
     },
     "h5" : {
-        "title" : "智盾反诈",
-        /* GitHub Pages 子路径部署，仓库名 Anti-fraudAgent */
-        "router" : {
-            "mode" : "hash",
-            "base" : "/Anti-fraudAgent/"
-        }
+        "title" : "智盾反诈"
     }
 }

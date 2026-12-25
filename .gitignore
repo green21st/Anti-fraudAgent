@@ -1,6 +1,7 @@
 unpackage/
-dist/
-node_modules/
-.vite-cache/
 .DS_Store
 .hbuilderx/
+node_modules/
+dist/
+test-artifacts/
+.env

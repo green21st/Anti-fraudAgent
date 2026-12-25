@@ -7,12 +7,12 @@
 			<view class="card score-card">
 				<view class="ring" :style="{ background: ringBg }">
 					<view class="ring-inner">
-						<text class="ring-score">{{ report.score }}</text>
+						<text class="ring-score">{{ report.score === null ? '—' : report.score }}</text>
 						<text class="ring-label muted">综合评分</text>
 					</view>
 				</view>
 				<view class="grade-row">
-					<text class="grade-tag" :class="{ 'grade-tag--bad': report.score < 60 }">评级：{{ report.grade }}</text>
+					<text class="grade-tag" :class="{ 'grade-tag--bad': report.score !== null && report.score < 60 }">评级：{{ report.grade }}</text>
 					<text v-if="report.engine === 'llm'" class="engine-tag">DeepSeek 评估</text>
 					<view class="stars">
 						<text v-for="n in 5" :key="n" class="star" :class="{ 'star--dim': n > stars }">★</text>
@@ -28,9 +28,9 @@
 					<view v-for="d in report.dims" :key="d.name" class="dim-row">
 						<text class="dim-name muted">{{ d.name }}</text>
 						<view class="bar-track dim-track">
-							<view class="bar-fill" :style="{ width: d.score + '%' }"></view>
+							<view class="bar-fill" :style="{ width: (d.score === null ? 0 : d.score) + '%' }"></view>
 						</view>
-						<text class="dim-score">{{ d.score }}</text>
+						<text class="dim-score">{{ d.score === null ? '待观察' : d.score }}</text>
 					</view>
 				</view>
 			</view>
@@ -58,6 +58,13 @@
 				</view>
 			</view>
 
+            <view v-if="report.sources && report.sources.length" class="card">
+                <text class="sec">参考依据</text>
+                <view v-for="source in report.sources" :key="source.id" class="advice-item">
+                    <text class="muted advice-text">{{ source.title }} · {{ source.publisher }}（核对 {{ source.checkedAt }}）</text>
+                    <text v-if="source.url" class="source-link" @tap="copySource(source)">复制来源</text>
+                </view>
+            </view>
 			<!-- 对话回溯：完整保存本场训练对话，可切换历史场次 -->
 			<view class="sec-row sec-gap">
 				<text class="sec">对话回溯</text>
@@ -68,16 +75,16 @@
 					v-for="(l, i) in logs"
 					:key="i"
 					class="log-tab"
-					:class="{ 'log-tab--on': chatLog && chatLog.time === l.time }"
+					:class="{ 'log-tab--on': chatLog && chatLog.sessionId === l.sessionId }"
 					@tap="viewLog(i)"
 				>
-					<text class="log-tab-text">{{ l.scene }} · {{ l.time }}</text>
+					<text class="log-tab-text">{{ l.scene }} · {{ l.timeDisplay }}</text>
 				</view>
 			</scroll-view>
 			<view v-if="chatLog && chatLog.messages && chatLog.messages.length" class="card chatlog-card">
 				<view class="chatlog-head">
 					<text class="chatlog-title">{{ chatLog.scene }}</text>
-					<text class="muted chatlog-sub">{{ chatLog.time }} · 共 {{ chatLog.messages.length }} 条</text>
+					<text class="muted chatlog-sub">{{ chatLog.timeDisplay }} · 共 {{ chatLog.messages.length }} 条</text>
 				</view>
 				<view v-for="(m, i) in chatLog.messages" :key="i" class="log-row" :class="{ 'log-row--me': m.role === 'user' }">
 					<text class="log-name">{{ m.role === 'user' ? '我' : (m.name || '对方') }}</text>
@@ -101,7 +108,7 @@
 				<text class="muted replay-analyze">{{ r.analyze }}</text>
 			</view>
 			<view v-else class="card replay-card">
-				<text class="muted replay-analyze">{{ report.score ? '本次训练无明显失误，继续保持！' : '还没有训练记录，完成一次训练后会在这里显示失误回放。' }}</text>
+				<text class="muted replay-analyze">{{ report.sessionId ? (report.score === null ? '本场尚无足够行为证据，请继续训练。' : '本次训练未记录明显失误，未覆盖的维度仍需继续练习。') : '还没有关联的训练记录。' }}</text>
 			</view>
 
 			<!-- 操作按钮 -->
@@ -118,76 +125,61 @@
 </template>
 
 <script>
-	import { DIMS } from '@/utils/agents.js'
-	import { getLastReport, getMistakes, getChatLogs } from '@/utils/user.js'
-
-	const DEFAULT_REPORT = {
-		score: 0,
-		grade: '暂无',
-		summary: '暂无训练记录，去完成一次训练后查看详细评估。',
-		dims: DIMS.map(name => ({ name, score: 0 })),
-		advices: []
-	}
-
-	export default {
-		data() {
-			return {
-				report: DEFAULT_REPORT,
-				replays: [],
-				logs: [],
-				chatLog: null,
-				stars: 0
-			}
-		},
-		computed: {
-			ringBg() {
-				const s = this.report.score || 0
-				return `conic-gradient(var(--accent) 0deg, var(--accent) ${s * 3.6}deg, var(--card-2) ${s * 3.6}deg, var(--card-2) 360deg)`
-			}
-		},
-		onLoad() {
-			const last = getLastReport()
-			if (last && typeof last === 'object' && last.dims) {
-				this.report = last
-				this.stars = last.score >= 90 ? 5 : last.score >= 75 ? 4 : last.score >= 60 ? 3 : 2
-			}
-			// 失误回放：取当前用户最近 3 条错题记录
-			const log = getMistakes()
-			this.replays = log.slice(0, 3).map(m => ({
-				icon: m.icon || '⚠️',
-				scene: m.scene || '',
-				chat: m.sceneDesc || '',
-				analyze: m.advice || ''
-			}))
-			// 本场完整对话 + 历史场次
-			this.logs = getChatLogs()
-			this.chatLog = this.logs.length ? this.logs[0] : null
-		},
-		methods: {
-			viewLog(i) {
-				this.chatLog = this.logs[i] || null
-			},
-			// 再练一次：按训练类型直接跳回对应页面（reLaunch 保证任何页面栈下都能响应）
-			retry() {
-				const r = this.report
-				if (!r || !r.scene) {
-					uni.reLaunch({ url: '/pages/scenarios/scenarios' })
-					return
-				}
-				if (r.sceneType === 'multi') {
-					uni.reLaunch({ url: '/pages/multi-chat/multi-chat?scene=' + encodeURIComponent(r.scene || '求职诈骗') })
-				} else {
-					uni.reLaunch({ url: '/pages/chat-1v1/chat-1v1?name=' + encodeURIComponent(r.scene) })
-				}
-			},
-			goHome() {
-				uni.reLaunch({ url: '/pages/home/home' })
-			}
-		}
-	}
+import { DIMS } from '@/utils/evaluation.js'
+import { getLastReport, getChatLogs, getTrainingSession } from '@/utils/user.js'
+const DEFAULT_REPORT = { score: null, grade: '待评估', summary: '完成一次训练后查看有证据的评估报告。', dims: DIMS.map(name => ({ name, score: null })), advices: [] }
+export default {
+    data() { return { report: DEFAULT_REPORT, replays: [], logs: [], chatLog: null, stars: 0, selectedId: '' } },
+    computed: {
+        ringBg() { const score = this.report.score || 0; return `conic-gradient(var(--accent) 0deg, var(--accent) ${score * 3.6}deg, var(--card-2) ${score * 3.6}deg, var(--card-2) 360deg)` }
+    },
+    onLoad(opt) { this.selectedId = opt && opt.id ? opt.id : '' },
+    onShow() { this.refresh() },
+    methods: {
+        refresh() {
+            this.logs = getChatLogs().map(log => {
+                const date = new Date(log.time)
+                const pad = n => String(n).padStart(2, '0')
+                const timeDisplay = Number.isFinite(date.getTime()) ? `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}` : log.time
+                return { ...log, timeDisplay }
+            })
+            const session = this.selectedId ? getTrainingSession(this.selectedId) : null
+            this.report = session ? session.report : this.selectedId ? { ...DEFAULT_REPORT, summary: '该场记录已清理或不属于当前账号，请重新训练。' } : (getLastReport() || DEFAULT_REPORT)
+            this.selectedId = this.report.sessionId || this.selectedId
+            this.chatLog = this.logs.find(l => l.sessionId && l.sessionId === this.report.sessionId) || null
+            this.applyReport()
+        },
+        applyReport() {
+            const score = this.report.score
+            this.stars = score === null ? 0 : score >= 90 ? 5 : score >= 75 ? 4 : score >= 60 ? 3 : 2
+            this.replays = (this.report.mistakes || []).map(m => ({ icon: m.icon || '⚠️', scene: m.scene || this.report.scene, chat: m.sceneDesc, analyze: m.advice }))
+        },
+        viewLog(i) {
+            const log = this.logs[i]
+            if (!log) return
+            const session = log.sessionId ? getTrainingSession(log.sessionId) : null
+            this.selectedId = log.sessionId || ''
+            this.report = session ? session.report : { ...DEFAULT_REPORT, scene: log.scene, sceneType: log.sceneType, summary: '这条旧版对话没有可核对的关联报告，仅展示原始记录。' }
+            this.chatLog = log
+            this.applyReport()
+        },
+        copySource(source) { uni.setClipboardData({ data: source.url }) },
+        retry() {
+            const r = this.report
+            const url = !r.scene ? '/pages/scenarios/scenarios' : r.sceneType === 'multi'
+                ? '/pages/multi-chat/multi-chat?scene=' + encodeURIComponent(r.scene) + '&fresh=1'
+                : '/pages/chat-1v1/chat-1v1?name=' + encodeURIComponent(r.scene) + '&fresh=1'
+            uni.reLaunch({ url })
+        },
+        goHome() { uni.reLaunch({ url: '/pages/home/home' }) }
+    }
+}
 </script>
 
 <style scoped>
+.source-link { color: var(--accent); font-size: 22rpx; margin-left: 12rpx; flex-shrink: 0; }
+.dim-row .dim-score { width: 96rpx; min-width: 96rpx; white-space: nowrap; font-size: 24rpx; }
+.dim-row .dim-track { margin-left: 12rpx; margin-right: 12rpx; }
 	.rp-body {
 		padding: 16rpx 32rpx 60rpx;
 	}

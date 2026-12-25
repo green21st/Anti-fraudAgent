@@ -62,9 +62,11 @@
 					<text class="mb-block-title">✅ 防范建议</text>
 					<text class="mb-block-text muted">{{ m.advice }}</text>
 				</view>
-				<view class="mb-law">
-					<text class="mb-law-text">⚖️ {{ m.law }}</text>
-				</view>
+                <view class="mb-law"><text class="mb-law-text">⚖️ {{ m.law }}</text></view>
+                <view class="mastery-actions">
+                    <text @tap="practice(m)">定向再练</text>
+                    <text @tap="toggleMastery(m)">{{ m.status === '已掌握' ? '重新巩固' : '标为已掌握' }}</text>
+                </view>
 			</view>
 		</view>
 
@@ -74,7 +76,8 @@
 </template>
 
 <script>
-	import { getMistakes } from '@/utils/user.js'
+	import { getMistakes, setMistakeStatus } from '@/utils/user.js'
+	import { scenarios } from '@/utils/data.js'
 
 	// 真实时间格式化：MM-DD HH:mm
 	function fmt(ts) {
@@ -103,7 +106,8 @@
 				return this.mistakes.filter(m => m.status === '已掌握').length
 			}
 		},
-		onShow() {
+		methods: {
+			refresh() {
 			// 只展示当前用户真实做错的题目，新账号默认为空
 			const log = getMistakes()
 			this.mistakes = log.map(m => Object.assign({}, m, {
@@ -117,11 +121,24 @@
 			})
 			this.filters = ['全部'].concat(scenes)
 			if (this.filters.indexOf(this.filter) < 0) this.filter = '全部'
-		}
+		},
+            practice(m) {
+                const scene = scenarios.find(s => s.name === m.scene)
+                if (!scene) { uni.navigateTo({ url: '/pages/scenarios/scenarios' }); return }
+                uni.navigateTo({ url: scene.type === 'multi' ? '/pages/multi-chat/multi-chat?scene=' + encodeURIComponent(scene.name) + '&fresh=1' : '/pages/chat-1v1/chat-1v1?name=' + encodeURIComponent(scene.name) })
+            },
+            toggleMastery(m) {
+                const status = m.status === '已掌握' ? '待巩固' : '已掌握'
+                if (!setMistakeStatus(m.id, status)) uni.showToast({ title: '状态未保存，请检查存储空间', icon: 'none' })
+                this.refresh()
+            }
+        },
+        onShow() { this.refresh() }
 	}
 </script>
 
 <style scoped>
+.mastery-actions { display: flex; justify-content: space-between; color: var(--accent); font-size: 26rpx; padding-top: 24rpx; }
 	.mb-body {
 		padding: 8rpx 32rpx 40rpx;
 	}
